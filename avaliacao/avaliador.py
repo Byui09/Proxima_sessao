@@ -1,5 +1,20 @@
+import os
+
 import numpy as np
 import pandas as pd
+
+
+def resolver_caminho(nome_arquivo: str, subpasta_padrao: str) -> str:
+    """Localiza o arquivo na pasta atual, na subpasta do repositório ou um nível acima."""
+    candidatos = [
+        nome_arquivo,
+        os.path.join(subpasta_padrao, nome_arquivo),
+        os.path.join("..", subpasta_padrao, nome_arquivo),
+    ]
+    for caminho in candidatos:
+        if os.path.exists(caminho):
+            return caminho
+    return nome_arquivo
 
 
 def validar_ids_inteiros(coluna: pd.Series, nome: str) -> pd.Series:
@@ -13,15 +28,19 @@ def validar_ids_inteiros(coluna: pd.Series, nome: str) -> pd.Series:
 
 def validar_e_avaliar(
     caminho_submissao: str,
-    caminho_gabarito: str = "gabarito_privado.csv",
-    caminho_catalogo: str = "filmes_metadados.csv",
-    caminho_treino: str = "treino_avaliacoes.csv",
+    caminho_gabarito: str | None = None,
+    caminho_catalogo: str | None = None,
+    caminho_treino: str | None = None,
     k: int = 10,
 ) -> dict:
     # 0. Validar parâmetro K
     if not isinstance(k, (int, np.integer)) or isinstance(k, (bool, np.bool_)) or k <= 0:
         raise ValueError("K deve ser um inteiro positivo.")
     k = int(k)
+
+    caminho_gabarito = caminho_gabarito or resolver_caminho("gabarito_privado.csv", "avaliacao")
+    caminho_catalogo = caminho_catalogo or resolver_caminho("filmes_metadados.csv", "dados_publicos")
+    caminho_treino = caminho_treino or resolver_caminho("treino_avaliacoes.csv", "dados_publicos")
 
     # 1. Ler arquivos
     sub = pd.read_csv(caminho_submissao)
@@ -170,8 +189,8 @@ def validar_e_avaliar(
 
 
 if __name__ == "__main__":
-    arquivo_participante = "submissao.csv"
+    arquivo_participante = resolver_caminho("submissao.csv", "notebooks")
     try:
         validar_e_avaliar(arquivo_participante)
-    except FileNotFoundError:
-        print(f"[Erro] Arquivo '{arquivo_participante}' não encontrado na pasta atual.\n")
+    except FileNotFoundError as erro:
+        print(f"[Erro] Arquivo '{erro.filename}' não encontrado.\n")
