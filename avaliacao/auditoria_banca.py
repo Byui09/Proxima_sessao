@@ -1,5 +1,20 @@
+import os
+import re
 import numpy as np
 import pandas as pd
+
+
+def resolver_caminho(nome_arquivo: str, subpasta_padrao: str) -> str:
+    """Localiza o arquivo na pasta atual, na subpasta do repositório ou um nível acima."""
+    candidatos = [
+        nome_arquivo,
+        os.path.join(subpasta_padrao, nome_arquivo),
+        os.path.join("..", subpasta_padrao, nome_arquivo),
+    ]
+    for caminho in candidatos:
+        if os.path.exists(caminho):
+            return caminho
+    return nome_arquivo
 
 
 def validar_ids_inteiros(coluna: pd.Series, nome: str) -> pd.Series:
@@ -68,7 +83,8 @@ def calcular_diversidade_intra_lista(recomendados: list[int], generos_por_filme:
     return float(np.mean(distancias))
 
 
-def diagnosticar_gabarito(caminho_gabarito: str = "gabarito_privado.csv") -> None:
+def diagnosticar_gabarito(caminho_gabarito: str | None = None) -> None:
+    caminho_gabarito = caminho_gabarito or resolver_caminho("gabarito_privado.csv", "avaliacao")
     gab = pd.read_csv(caminho_gabarito)
     gab["usuario_id"] = validar_ids_inteiros(gab["usuario_id"], "gabarito.usuario_id")
     if gab["usuario_id"].duplicated().any():
@@ -95,18 +111,21 @@ def diagnosticar_gabarito(caminho_gabarito: str = "gabarito_privado.csv") -> Non
 def auditar_submissao(
     caminho_submissao: str,
     nome_modelo: str,
-    caminho_gabarito: str = "gabarito_privado.csv",
-    caminho_auditoria: str = "auditoria_privada.csv",
-    caminho_treino: str = "treino_avaliacoes.csv",
-    caminho_catalogo: str = "filmes_metadados.csv",
+    caminho_gabarito: str | None = None,
+    caminho_auditoria: str | None = None,
+    caminho_treino: str | None = None,
+    caminho_catalogo: str | None = None,
     k: int = 10,
 ) -> dict:
-    # 0. Validar parâmetro K
     if not isinstance(k, (int, np.integer)) or isinstance(k, (bool, np.bool_)) or k <= 0:
         raise ValueError("K deve ser um inteiro positivo.")
     k = int(k)
 
-    # 1. Ler e validar IDs/duplicatas de todos os arquivos
+    caminho_gabarito = caminho_gabarito or resolver_caminho("gabarito_privado.csv", "avaliacao")
+    caminho_auditoria = caminho_auditoria or resolver_caminho("auditoria_privada.csv", "avaliacao")
+    caminho_treino = caminho_treino or resolver_caminho("treino_avaliacoes.csv", "dados_publicos")
+    caminho_catalogo = caminho_catalogo or resolver_caminho("filmes_metadados.csv", "dados_publicos")
+
     sub = pd.read_csv(caminho_submissao)
     gab = pd.read_csv(caminho_gabarito)
     aud = pd.read_csv(caminho_auditoria)
@@ -127,8 +146,7 @@ def auditar_submissao(
         if df_ref["usuario_id"].duplicated().any():
             raise ValueError(f"[{nome_modelo}] Existem usuários duplicados em '{nome_ref}'.")
 
-    # 2. Definir Populares (Head: Top 20% por volume de avaliações no treino) vs. Cauda Longa (80% restantes)
-    # Nota: Em caso de empate exato na fronteira dos 20%, o desempate segue a ordem crescente de filme_id.
+    # Populares (Head: Top 20% por volume de avaliações no treino) vs. Cauda Longa (80% restantes)
     contagem_filmes = (
         treino["filme_id"]
         .value_counts()
@@ -145,10 +163,13 @@ def auditar_submissao(
     if "generos" in catalogo.columns:
         for _, row in catalogo.iterrows():
             fid = int(row["filme_id"])
-            gens = {g.strip() for g in str(row["generos"]).split(",") if g.strip() and str(row["generos"]) != "nan"}
-            generos_por_filme[fid] = gens
+            val = row["generos"]
+            if pd.isna(val) or not str(val).strip():
+                generos_por_filme[fid] = set()
+            else:
+                gens = {g.strip() for g in re.split(r"\s*[|,;]\s*", str(val)) if g.strip()}
+                generos_por_filme[fid] = gens
 
-    # 3. Mapear e validar alinhamento entre submissão, gabarito e auditoria privada
     gab_map = {
         int(row["usuario_id"]): {int(x) for x in str(row["filmes_relevantes"]).strip().split()}
         for _, row in gab.iterrows()
@@ -164,7 +185,10 @@ def auditar_submissao(
     preds_map = {}
     for _, row in sub.iterrows():
         uid = int(row["usuario_id"])
-        tokens = str(row["filmes_recomendados"]).strip().split()
+        raw_val = row["filmes_recomendados"]
+        if pd.isna(raw_val) or not str(raw_val).strip():
+            raise ValueError(f"[{nome_modelo}] Usuário {uid}: lista de recomendações vazia.")
+        tokens = str(raw_val).strip().split()
         try:
             recs = [int(x) for x in tokens]
         except ValueError:
@@ -184,43 +208,30 @@ def auditar_submissao(
     if set(preds_map.keys()) != set(gab_map.keys()):
         raise ValueError(f"[{nome_modelo}] Usuários da submissão diferem do gabarito.")
 
-    # 4. Acumuladores por segmento
-    metricas_globais = []
-    metricas_low = []
-    metricas_high = []
-    metricas_head_hits = []
-    metricas_longtail_hits = []
-    prop_longtail_rec = []
-    recuperacao_integral = []
-    diversidade_ild = []
+    metricas_globais, metricas_low, metricas_high = [], [], []
+    metricas_head_hits, metricas_longtail_hits = [], []
+    prop_longtail_rec, recuperacao_integral, diversidade_ild = [], [], []
     itens_unicos_recomendados = set()
 
     for uid, relevantes in gab_map.items():
         recs = preds_map[uid]
         itens_unicos_recomendados.update(recs)
 
-        # Global
         ndcg, hr, ap, rec_u = calcular_metricas_usuario(recs, relevantes, k)
         metricas_globais.append((ndcg, hr, ap, rec_u))
-
-        # Taxa de Recuperação Integral do Gabarito (100% dos relevantes recuperados no Top-K)
         recuperacao_integral.append(1.0 if relevantes.issubset(set(recs)) else 0.0)
 
-        # Diversidade Intra-Lista (ILD de gêneros)
         if generos_por_filme:
             diversidade_ild.append(calcular_diversidade_intra_lista(recs, generos_por_filme))
 
-        # Low-History vs. Histórico Maior
         if low_hist_map[uid]:
             metricas_low.append((ndcg, hr, ap, rec_u))
         else:
             metricas_high.append((ndcg, hr, ap, rec_u))
 
-        # Exposição de Cauda Longa (% das K recomendações fora do Top 20% mais avaliado no treino)
         qtd_lt = sum(1 for fid in recs if fid in filmes_cauda_longa)
         prop_longtail_rec.append(qtd_lt / k)
 
-        # Recuperação restrita a itens Populares vs. Cauda Longa (para usuários com relevância no respectivo grupo)
         rel_head = relevantes.intersection(filmes_populares)
         if rel_head:
             metricas_head_hits.append(calcular_metricas_usuario(recs, rel_head, k))
@@ -254,7 +265,7 @@ def auditar_submissao(
         f"HitRate@{k}": f"{g_hr*100:.2f}%",
         f"MAP@{k}": f"{g_map:.4f}",
         f"Recall@{k}": f"{g_rec*100:.2f}%",
-        "Recup. Integral Gabarito": f"{np.mean(recuperacao_integral)*100:.2f}%",
+        "Recup. Integral": f"{np.mean(recuperacao_integral)*100:.2f}%",
         f"NDCG Low-Hist (N={n_low})": f"{l_ndcg:.4f}",
         f"NDCG High-Hist (N={n_high})": f"{h_ndcg:.4f}",
         f"NDCG Populares (N={n_pop})": f"{pop_ndcg:.4f}",
@@ -264,30 +275,38 @@ def auditar_submissao(
         "Cobertura Catálogo": f"{cobertura_catalogo:.1f}%",
     }
     if diversidade_ild:
-        resultado["Diversidade ILD (Gêneros)"] = f"{np.mean(diversidade_ild):.3f}"
+        resultado["Diversidade ILD"] = f"{np.mean(diversidade_ild):.3f}"
 
     return resultado
 
 
 if __name__ == "__main__":
-    diagnosticar_gabarito("gabarito_privado.csv")
+    pd.set_option("display.max_columns", None)
+    pd.set_option("display.width", 1000)
+
+    diagnosticar_gabarito()
 
     modelos_para_auditar = [
-        ("Baseline (Popularidade)", "submissao_baseline.csv"),
-        ("TruncatedSVD (Intended)", "submissao_intended.csv"),
-        ("EASE^R Híbrido (Top)", "submissao_ease_hibrido.csv"),
+        ("0A. Baseline Aleatório (Starter)", "sub_0a_baseline_aleatorio.csv"),
+        ("0B. Baseline Popularidade Bruta", "sub_0b_baseline_pop.csv"),
+        ("1. BPR-MF Implícito (SGD)", "sub_1_bpr_mf.csv"),
+        ("2. Implicit ALS (iALS)", "sub_2_implicit_als.csv"),
+        ("3. Item-Based kNN (k=40)", "sub_3_item_knn.csv"),
+        ("4. TruncatedSVD Puro (k=32)", "sub_4_truncated_svd.csv"),
+        ("5. Híbrido Limpo (SVD + EASE^R)", "sub_5_svd_ease_hibrido.csv"),
     ]
 
     relatorio = []
     for nome, arquivo in modelos_para_auditar:
+        caminho_sub = resolver_caminho(arquivo, "notebooks")
         try:
-            relatorio.append(auditar_submissao(arquivo, nome))
+            relatorio.append(auditar_submissao(caminho_sub, nome))
         except FileNotFoundError:
             print(f"[Aviso] Arquivo '{arquivo}' não encontrado; pulando.")
 
     if relatorio:
         df_relatorio = pd.DataFrame(relatorio)
-        print("\n=== AUDITORIA DA BANCA POR SEGMENTO (USUÁRIOS E POPULARIDADE) ===\n")
+        print("\n=== AUDITORIA OFICIAL DA BANCA (ORDENADA POR NDCG@10) ===\n")
         print(df_relatorio.to_string(index=False))
         df_relatorio.to_csv("relatorio_auditoria_modelos.csv", index=False)
         print("\nTabela salva em 'relatorio_auditoria_modelos.csv'.")
