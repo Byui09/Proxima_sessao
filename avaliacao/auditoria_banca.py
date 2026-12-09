@@ -291,9 +291,9 @@ if __name__ == "__main__":
         ("0B. Baseline Popularidade Bruta", "sub_0b_baseline_pop.csv"),
         ("1. BPR-MF Implícito (SGD)", "sub_1_bpr_mf.csv"),
         ("2. Implicit ALS (iALS)", "sub_2_implicit_als.csv"),
-        ("3. Item-Based kNN (k=40)", "sub_3_item_knn.csv"),
-        ("4. TruncatedSVD Puro (k=32)", "sub_4_truncated_svd.csv"),
-        ("5. Híbrido Limpo (SVD + EASE^R)", "sub_5_svd_ease_hibrido.csv"),
+        ("3. Item-Based kNN ", "sub_3_item_knn.csv"),
+        ("4. TruncatedSVD", "sub_4_truncated_svd.csv"),
+        ("5. Híbrido (SVD + EASE^R)", "sub_5_svd_ease_hibrido.csv"),
     ]
 
     relatorio = []
